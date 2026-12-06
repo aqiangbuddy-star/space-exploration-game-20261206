@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ASTRAEA DRIFT — Deep-Space Survey &amp; Astrogation</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <canvas id="space-canvas" aria-label="Astraea Drift deep-space exploration canvas"></canvas>
+
+  <header id="hud-top" class="hud-layer">
+    <div class="hud-panel vessel-strip">
+      <div class="vessel-title">
+        <span class="vessel-badge">RV-7</span>
+        <div>
+          <div class="vessel-name">ASTRAEA DRIFT</div>
+          <div class="vessel-sub" id="sector-readout">PELAGUS RIFT · INNER BELT</div>
+        </div>
+      </div>
+      <div class="metrics-row">
+        <div class="metric-block" id="metric-fuel">
+          <div class="metric-head">
+            <span class="metric-label">FUEL</span>
+            <span class="metric-value" id="fuel-value">74%</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill fuel-fill" id="fuel-bar"></div></div>
+        </div>
+        <div class="metric-block" id="metric-hull">
+          <div class="metric-head">
+            <span class="metric-label">HULL</span>
+            <span class="metric-value" id="hull-value">96%</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill hull-fill" id="hull-bar"></div></div>
+        </div>
+        <div class="metric-pill">
+          <span class="pill-label">CYCLE</span>
+          <span class="pill-value" id="cycle-value">04 / 12</span>
+        </div>
+        <div class="metric-pill">
+          <span class="pill-label">DATA</span>
+          <span class="pill-value amber" id="data-value">420</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-panel controls-strip">
+      <button id="btn-scan" class="hud-btn primary" type="button">PULSE SCAN [SPACE]</button>
+      <button id="btn-map" class="hud-btn" type="button">STAR CHART [M]</button>
+      <button id="btn-sas" class="hud-btn active" type="button">DRIFT SAS [X]</button>
+      <button id="btn-audio" class="hud-btn" type="button">AUDIO [V]</button>
+    </div>
+  </header>
+
+  <aside id="hud-log" class="hud-layer hud-panel">
+    <div class="panel-header">
+      <span class="panel-title">DISCOVERY LOG</span>
+      <span class="panel-counter" id="discovery-count">0 / 8</span>
+    </div>
+    <ul id="discovery-list" class="discovery-list"></ul>
+    <div class="upgrade-strip">
+      <div class="upgrade-label">ACTIVE SHIP SYSTEMS</div>
+      <div id="upgrade-chips" class="upgrade-chips"></div>
+    </div>
+  </aside>
+
+  <footer id="hud-bottom" class="hud-layer">
+    <div class="hud-panel telemetry-strip">
+      <span class="tel-item"><span class="tel-k">VEL</span> <span id="vel-readout">0.0 m/s</span></span>
+      <span class="tel-item"><span class="tel-k">GRAV</span> <span id="grav-readout">0.00 G</span></span>
+      <span class="tel-item"><span class="tel-k">NEAREST</span> <span id="nearest-readout">WAYPOINT ARCHIVE</span></span>
+      <span class="tel-item"><span class="tel-k">SCANNER</span> <span id="scanner-readout">READY</span></span>
+    </div>
+    <div class="hud-panel keyhint-strip">
+      <span><kbd>W/A/S/D</kbd> Thrust &amp; Steer</span>
+      <span><kbd>SPACE</kbd> Spectral Scan</span>
+      <span><kbd>E</kbd> Refuel / Interact</span>
+      <span><kbd>M</kbd> Route Chart</span>
+      <span><kbd>CLICK</kbd> Set Waypoint</span>
+    </div>
+  </footer>
+
+  <div id="toast-banner" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <section id="discovery-modal" class="modal-backdrop hidden" aria-label="Discovery field report">
+    <div class="modal-card">
+      <div class="modal-kicker" id="modal-kicker">SPECTRAL DISCOVERY LOGGED</div>
+      <h2 class="modal-title" id="modal-title"></h2>
+      <div class="modal-meta" id="modal-meta"></div>
+      <p class="modal-body" id="modal-body"></p>
+      <div class="modal-choices" id="modal-choices"></div>
+    </div>
+  </section>
+
+  <section id="starmap-modal" class="modal-backdrop hidden" aria-label="Pelagus Rift route star chart">
+    <div class="starmap-card">
+      <div class="starmap-head">
+        <div>
+          <div class="modal-kicker">ASTROGATION ROUTE PLANNER</div>
+          <h2 class="starmap-title">PELAGUS RIFT — SECTOR STAR CHART</h2>
+        </div>
+        <button id="btn-close-map" class="hud-btn" type="button">RETURN TO BRIDGE [M]</button>
+      </div>
+      <div class="starmap-body">
+        <canvas id="starmap-canvas" width="760" height="460"></canvas>
+        <div class="starmap-sidebar">
+          <div class="sidebar-section">
+            <div class="sidebar-label">SELECTED WAYPOINT</div>
+            <div id="map-selected-name" class="selected-name">THALASSA PRIME</div>
+            <div id="map-selected-type" class="selected-type">Ringed Gas Giant · Mid Frontier</div>
+            <div id="map-selected-route" class="route-metrics"></div>
+            <p id="map-selected-desc" class="selected-desc"></p>
+            <button id="btn-set-waypoint" class="hud-btn primary full" type="button">LOCK ASTROGATION WAYPOINT</button>
+          </div>
+          <div class="sidebar-section">
+            <div class="sidebar-label">EXPEDITION MILESTONES</div>
+            <div id="map-milestones" class="milestone-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="title-overlay" class="modal-backdrop hidden" aria-label="Astraea Drift mission brief">
+    <div class="title-card">
+      <div class="modal-kicker">DEEP-SPACE SURVEY EXPEDITION · RV-7 ASTRAEA</div>
+      <h1 class="title-logo">ASTRAEA DRIFT</h1>
+      <p class="title-desc">Chart the Pelagus Rift before Cycle 12 solar storms close the corridor. Balance thrust fuel and orbital slingshots, pulse-scan uncharted worlds, and choose how each discovery reshapes your ship.</p>
+      <div class="title-grid">
+        <div class="title-pill"><strong>THRUST &amp; SLINGSHOT</strong><span>Ride gravity wells to save fuel across deep sectors.</span></div>
+        <div class="title-pill"><strong>SPECTRAL SCAN</strong><span>Ping planets &amp; derelicts to unearth hidden relics.</span></div>
+        <div class="title-pill"><strong>ADAPTIVE ROUTE</strong><span>Spend discoveries on upgrades or reserve fuel to reach the Outer Rift.</span></div>
+      </div>
+      <button id="btn-launch" class="hud-btn primary launch-btn" type="button">LAUNCH EXPEDITION [ENTER]</button>
+    </div>
+  </section>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

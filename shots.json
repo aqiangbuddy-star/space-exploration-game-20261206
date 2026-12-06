@@ -1,0 +1,6 @@
+[
+  { "name": "1-cover-sector.jpg", "query": "?shot=cover&seed=20261206" },
+  { "name": "2-pulse-scan.jpg", "query": "?shot=scan&seed=20261206" },
+  { "name": "3-discovery-upgrade.jpg", "query": "?shot=discovery&seed=20261206" },
+  { "name": "4-route-starmap.jpg", "query": "?shot=starmap&seed=20261206" }
+]
