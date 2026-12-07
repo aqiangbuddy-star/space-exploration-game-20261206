@@ -1,12 +1,18 @@
-import { DISCOVERY_CATALOG, findDiscoveryForBody, recordDiscoveryChoice } from './discoveryCodex.js';
+import { DISCOVERY_CATALOG, recordDiscoveryChoice } from './discoveryCodex.js';
 import { getSectorBandName } from './sectorGenerator.js';
 import { estimateRouteFuelCost } from './shipPhysics.js';
+import { renderHolographicStarChart } from './starChartRenderer.js';
+import { findLandableBodyInRange, isBodyLandable } from './surfaceRover.js';
 
 export function createHudController(onChoiceResolved) {
   const el = {
+    vesselBadge: document.getElementById('vessel-badge'),
+    vesselName: document.getElementById('vessel-name'),
     sectorReadout: document.getElementById('sector-readout'),
+    fuelLabel: document.getElementById('fuel-label'),
     fuelValue: document.getElementById('fuel-value'),
     fuelBar: document.getElementById('fuel-bar'),
+    hullLabel: document.getElementById('hull-label'),
     hullValue: document.getElementById('hull-value'),
     hullBar: document.getElementById('hull-bar'),
     cycleValue: document.getElementById('cycle-value'),
@@ -18,7 +24,10 @@ export function createHudController(onChoiceResolved) {
     gravReadout: document.getElementById('grav-readout'),
     nearestReadout: document.getElementById('nearest-readout'),
     scannerReadout: document.getElementById('scanner-readout'),
+    keyhintStrip: document.getElementById('keyhint-strip'),
     toast: document.getElementById('toast-banner'),
+    btnScan: document.getElementById('btn-scan'),
+    btnLand: document.getElementById('btn-land'),
     btnSas: document.getElementById('btn-sas'),
     btnAudio: document.getElementById('btn-audio'),
     discoveryModal: document.getElementById('discovery-modal'),
@@ -37,46 +46,88 @@ export function createHudController(onChoiceResolved) {
   };
 
   let lastLogSignature = '';
+  let lastMode = '';
   let toastTimer = null;
 
   function renderDiegeticHud(state, grav) {
-    const { ship, scanner, sector } = state;
-    el.sectorReadout.textContent = getSectorBandName(ship.x, ship.y);
+    const { ship, scanner, sector, surface } = state;
+    const isSurface = state.mode === 'surface' && Boolean(surface);
 
-    const fuelPct = Math.round(ship.fuel);
-    const fuelWidth = Math.min(100, (ship.fuel / ship.maxFuel) * 100);
-    el.fuelValue.textContent = `${fuelPct}%`;
-    el.fuelBar.style.width = `${fuelWidth}%`;
-    el.fuelBar.classList.toggle('low', ship.fuel < 30);
+    if (isSurface) {
+      el.vesselBadge.textContent = 'ROVER-7';
+      el.vesselName.textContent = 'PEREGRINE-7 ROVER';
+      el.sectorReadout.textContent = `${surface.body.name} · SURFACE EXPEDITION`;
+      el.fuelLabel.textContent = 'BATTERY';
+      const batPct = Math.round(surface.rover.battery);
+      el.fuelValue.textContent = `${batPct}%`;
+      el.fuelBar.style.width = `${batPct}%`;
+      el.fuelBar.classList.toggle('low', batPct < 28);
 
-    const hullPct = Math.round(ship.hull);
-    el.hullValue.textContent = `${hullPct}%`;
-    el.hullBar.style.width = `${hullPct}%`;
+      el.hullLabel.textContent = 'SHIP FUEL';
+      const shipFuelPct = Math.round(ship.fuel);
+      el.hullValue.textContent = `${shipFuelPct}%`;
+      el.hullBar.style.width = `${Math.min(100, (ship.fuel / ship.maxFuel) * 100)}%`;
+
+      el.velReadout.textContent = `${Math.round(Math.abs(surface.rover.speed))} km/h`;
+      el.gravReadout.textContent = `0.38 G`;
+      el.nearestReadout.textContent = `SAMPLES ${surface.samplesCollected} / ${surface.sites.length}`;
+      el.scannerReadout.textContent = surface.rover.drilling ? 'DRILLING CORE' : 'RADAR READY';
+      el.btnScan.textContent = 'RADAR [SPACE]';
+      el.btnLand.textContent = 'ASCEND [L]';
+      el.btnLand.classList.add('active-amber');
+      el.btnLand.classList.remove('dimmed');
+    } else {
+      el.vesselBadge.textContent = 'RV-7';
+      el.vesselName.textContent = 'ASTRAEA DRIFT';
+      el.sectorReadout.textContent = getSectorBandName(ship.x, ship.y);
+      el.fuelLabel.textContent = 'FUEL';
+      const fuelPct = Math.round(ship.fuel);
+      el.fuelValue.textContent = `${fuelPct}%`;
+      el.fuelBar.style.width = `${Math.min(100, (ship.fuel / ship.maxFuel) * 100)}%`;
+      el.fuelBar.classList.toggle('low', ship.fuel < 30);
+
+      el.hullLabel.textContent = 'HULL';
+      const hullPct = Math.round(ship.hull);
+      el.hullValue.textContent = `${hullPct}%`;
+      el.hullBar.style.width = `${hullPct}%`;
+
+      el.velReadout.textContent = `${Math.round(Math.hypot(ship.vx, ship.vy))} m/s`;
+      el.gravReadout.textContent = `${(grav.magnitude / 120).toFixed(2)} G`;
+      el.scannerReadout.textContent =
+        scanner.cooldown > 0.05 ? `CHARGING ${scanner.cooldown.toFixed(1)}s` : 'READY';
+
+      let nearest = sector.bodies[1];
+      let bestD = Infinity;
+      for (const body of sector.bodies) {
+        if (body.kind === 'star') continue;
+        const d = Math.hypot(body.x - ship.x, body.y - ship.y);
+        if (d < bestD) {
+          bestD = d;
+          nearest = body;
+        }
+      }
+      if (nearest) {
+        el.nearestReadout.textContent = `${nearest.name} (${Math.round(bestD)} m)`;
+      }
+
+      const landTarget = findLandableBodyInRange(ship, sector.bodies);
+      el.btnScan.textContent = 'SCAN [SPACE]';
+      el.btnLand.textContent = landTarget ? 'LAND ROVER [L]' : 'ROVER [L]';
+      el.btnLand.classList.toggle('active-amber', Boolean(landTarget));
+      el.btnLand.classList.toggle('dimmed', !landTarget);
+    }
+
+    if (lastMode !== state.mode) {
+      lastMode = state.mode;
+      el.keyhintStrip.innerHTML = isSurface
+        ? '<span><kbd>W/A/S/D</kbd> Drive Rover</span><span><kbd>SPACE</kbd> Ground Radar</span><span><kbd>E</kbd> Drill Core</span><span><kbd>L</kbd> Launch to Orbit</span>'
+        : '<span><kbd>W/A/S/D</kbd> Thrust &amp; Steer</span><span><kbd>SPACE</kbd> Spectral Scan</span><span><kbd>L</kbd> Deploy Rover</span><span><kbd>E</kbd> Refuel</span><span><kbd>M</kbd> Star Chart</span>';
+    }
 
     const padCycle = String(state.cycle).padStart(2, '0');
     const padMax = String(state.maxCycles).padStart(2, '0');
     el.cycleValue.textContent = `${padCycle} / ${padMax}`;
     el.dataValue.textContent = String(state.data);
-
-    el.velReadout.textContent = `${Math.round(Math.hypot(ship.vx, ship.vy))} m/s`;
-    el.gravReadout.textContent = `${(grav.magnitude / 120).toFixed(2)} G`;
-    el.scannerReadout.textContent =
-      scanner.cooldown > 0.05 ? `CHARGING ${scanner.cooldown.toFixed(1)}s` : 'READY';
-
-    // Nearest named celestial body
-    let nearest = sector.bodies[1];
-    let bestD = Infinity;
-    for (const body of sector.bodies) {
-      if (body.kind === 'star') continue;
-      const d = Math.hypot(body.x - ship.x, body.y - ship.y);
-      if (d < bestD) {
-        bestD = d;
-        nearest = body;
-      }
-    }
-    if (nearest) {
-      el.nearestReadout.textContent = `${nearest.name} (${Math.round(bestD)} m)`;
-    }
 
     el.btnSas.classList.toggle('active', ship.sasEnabled);
     el.btnAudio.textContent = state.audio.isMuted() ? 'AUDIO OFF [V]' : 'AUDIO ON [V]';
@@ -96,10 +147,10 @@ export function createHudController(onChoiceResolved) {
       const li = document.createElement('li');
       li.className = 'discovery-entry empty';
       li.textContent =
-        'No anomalies cataloged yet. Fly near Caldera IV or Relay Vespers and press [SPACE] to emit a spectral scan pulse.';
+        'No anomalies cataloged yet. Scan Caldera IV or Relay Vespers [SPACE], or land PEREGRINE-7 [L] on a world.';
       el.discoveryList.appendChild(li);
     } else {
-      for (const entry of state.log.entries) {
+      for (const entry of state.log.entries.slice(0, 4)) {
         const li = document.createElement('li');
         li.className = `discovery-entry ${entry.sectorTier === 'outer' ? 'tier-outer' : ''}`;
         li.innerHTML = `
@@ -156,149 +207,33 @@ export function createHudController(onChoiceResolved) {
   }
 
   function renderRouteStarChart(state) {
-    const canvas = el.starmapCanvas;
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width;
-    const h = canvas.height;
-    const cx = w * 0.48;
-    const cy = h * 0.52;
-    const scale = 0.145;
+    renderHolographicStarChart(el.starmapCanvas, state);
 
-    ctx.fillStyle = '#040814';
-    ctx.fillRect(0, 0, w, h);
-
-    // Orbital sector rings
-    const bands = [
-      { r: 780, label: 'INNER BELT', color: 'rgba(56, 189, 248, 0.28)' },
-      { r: 1480, label: 'MID FRONTIER', color: 'rgba(245, 158, 11, 0.28)' },
-      { r: 2180, label: 'OUTER RIFT', color: 'rgba(168, 85, 247, 0.28)' },
-    ];
-    ctx.save();
-    for (const b of bands) {
-      ctx.strokeStyle = b.color;
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([5, 7]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, b.r * scale, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.font = '700 10px "Cascadia Mono", Consolas, monospace';
-      ctx.fillStyle = b.color.replace('0.28', '0.85');
-      ctx.fillText(b.label, cx + 6, cy - b.r * scale + 13);
-    }
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    // Active route line from ship to selected body
     const selected =
       state.sector.bodies.find((b) => b.id === state.mapSelectedBodyId) ??
-      state.sector.bodies.find((b) => b.id === 'thalassa');
+      state.sector.bodies.find((b) => b.id === 'aethergate');
 
-    const sx = cx + state.ship.x * scale;
-    const sy = cy + state.ship.y * scale;
-    if (selected) {
-      const tx = cx + selected.x * scale;
-      const ty = cy + selected.y * scale;
-      ctx.save();
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([7, 6]);
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(tx, ty);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Fuel delta-v pill at midpoint
-      const mx = (sx + tx) * 0.5;
-      const my = (sy + ty) * 0.5;
-      const cost = estimateRouteFuelCost(state.ship, selected);
-      const pill = `EST. BURN: ${cost}% FUEL`;
-      ctx.font = '800 11px "Cascadia Mono", Consolas, monospace';
-      const pw = ctx.measureText(pill).width + 14;
-      ctx.fillStyle = 'rgba(10, 22, 44, 0.94)';
-      ctx.fillRect(mx - pw / 2, my - 11, pw, 20);
-      ctx.strokeStyle = '#f59e0b';
-      ctx.strokeRect(mx - pw / 2, my - 11, pw, 20);
-      ctx.fillStyle = '#fde68a';
-      ctx.textAlign = 'center';
-      ctx.fillText(pill, mx, my + 3);
-      ctx.restore();
-    }
-
-    // Plot all celestial bodies
-    for (const body of state.sector.bodies) {
-      const bx = cx + body.x * scale;
-      const by = cy + body.y * scale;
-      const hiddenOuter = body.sectorTier === 'outer' && !state.outerRiftRevealed && !body.discovered;
-      const hasUnscanned = !body.scanned && Boolean(findDiscoveryForBody(body.id));
-
-      ctx.save();
-      if (selected && selected.id === body.id) {
-        ctx.strokeStyle = '#fde68a';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(bx, by, 14, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.fillStyle = hiddenOuter
-        ? 'rgba(148, 163, 184, 0.35)'
-        : body.kind === 'star'
-          ? '#fde047'
-          : body.isDepot
-            ? '#34d399'
-            : hasUnscanned
-              ? '#f59e0b'
-              : '#38bdf8';
-      ctx.beginPath();
-      ctx.arc(bx, by, body.kind === 'star' ? 11 : body.kind === 'ringed' ? 8 : 6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.font = '700 10px "Cascadia Mono", Consolas, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = hiddenOuter ? '#64748b' : '#e2e8f0';
-      ctx.fillText(hiddenOuter ? 'UNCHARTED SIGNAL' : body.name, bx, by + 19);
-      ctx.restore();
-    }
-
-    // Ship marker
-    ctx.save();
-    ctx.translate(sx, sy);
-    ctx.rotate(state.ship.angle);
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(9, 0);
-    ctx.lineTo(-6, -5);
-    ctx.lineTo(-4, 0);
-    ctx.lineTo(-6, 5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    // Update sidebar details
     if (selected) {
       const dist = Math.round(Math.hypot(selected.x - state.ship.x, selected.y - state.ship.y));
       const estFuel = estimateRouteFuelCost(state.ship, selected);
+      const surfaceTag = isBodyLandable(selected) ? 'ROVER LANDABLE' : selected.isDepot ? 'REFUEL DEPOT' : 'ORBITAL SCAN';
       el.mapSelectedName.textContent = selected.name;
       el.mapSelectedType.textContent = selected.subtitle;
       el.mapSelectedDesc.textContent = selected.description;
       el.mapSelectedRoute.innerHTML = `
         <div class="route-stat"><span>DISTANCE</span><strong>${dist} m</strong></div>
         <div class="route-stat"><span>EST. BURN</span><strong>${estFuel}% FUEL</strong></div>
-        <div class="route-stat"><span>SECTOR</span><strong>${selected.sectorTier.toUpperCase()}</strong></div>
+        <div class="route-stat"><span>SURVEY OPS</span><strong>${surfaceTag}</strong></div>
         <div class="route-stat"><span>STATUS</span><strong>${selected.scanned ? 'SCANNED' : 'ANOMALY'}</strong></div>
       `;
     }
 
-    // Expedition milestones
     const logged = state.log.entries.length;
     const milestones = [
       { label: 'Survey 2 Inner Belt Anomalies', done: logged >= 2 },
       { label: 'Chart Outer Rift Coordinates', done: state.outerRiftRevealed },
-      { label: 'Discover 5 Rift Landmarks', done: logged >= 5 },
-      { label: 'Awaken the Aether Gate', done: state.log.discoveredIds.has('aether_nexus') },
+      { label: 'Deploy Surface Rover & Log 5 Sites', done: logged >= 5 },
+      { label: 'Awaken the Aether Gate Nexus', done: state.log.discoveredIds.has('aether_nexus') },
     ];
     el.mapMilestones.innerHTML = milestones
       .map(

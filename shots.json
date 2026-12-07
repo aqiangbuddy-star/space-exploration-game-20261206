@@ -1,6 +1,6 @@
 [
   { "name": "1-cover-sector.jpg", "query": "?shot=cover&seed=20261206" },
-  { "name": "2-pulse-scan.jpg", "query": "?shot=scan&seed=20261206" },
-  { "name": "3-discovery-upgrade.jpg", "query": "?shot=discovery&seed=20261206" },
-  { "name": "4-route-starmap.jpg", "query": "?shot=starmap&seed=20261206" }
+  { "name": "2-spectral-slingshot.jpg", "query": "?shot=scan&seed=20261206" },
+  { "name": "3-surface-rover.jpg", "query": "?shot=surface&seed=20261206" },
+  { "name": "4-orrery-starchart.jpg", "query": "?shot=starmap&seed=20261206" }
 ]

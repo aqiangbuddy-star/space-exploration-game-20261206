@@ -5,6 +5,16 @@ import { createScannerState, emitScanPulse, updateScanWaves, attemptDepotDock } 
 import { computeGravityField, generateStarSector } from './sectorGenerator.js';
 import { createExplorerShip, integrateShipMotion, spawnThrustParticles } from './shipPhysics.js';
 import { createAudioEngine } from './synthAudio.js';
+import { buildPlanetTextureCache } from './planetTextures.js';
+import { bakeNebulaBackdrop } from './nebulaBackdrop.js';
+import {
+  attemptRoverSample,
+  createSurfaceExpedition,
+  emitRoverRadar,
+  findLandableBodyInRange,
+  renderSurfaceScene,
+  updateSurfaceExpedition,
+} from './surfaceRover.js';
 
 class SpaceExpeditionGame {
   constructor() {
@@ -18,9 +28,18 @@ class SpaceExpeditionGame {
     const seed = Number(params.get('seed')) || 20261206;
     this.shotPreset = params.get('shot');
 
+    const sector = generateStarSector(seed);
+    const planetSprites = buildPlanetTextureCache(sector.bodies, seed);
+    const nebulaBackdrop = bakeNebulaBackdrop(seed, 640, 360);
+
     this.state = {
       seed,
-      sector: generateStarSector(seed),
+      mode: 'space',
+      sector,
+      planetSprites,
+      nebulaBackdrop,
+      surface: null,
+      surfaceCache: new Map(),
       ship: createExplorerShip(510, -95),
       scanner: createScannerState(),
       log: createExpeditionLog(),
@@ -70,6 +89,37 @@ class SpaceExpeditionGame {
     this.canvas.width = Math.floor(this.width * dpr);
     this.canvas.height = Math.floor(this.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.state && this.state.hud) {
+      this.renderFrame(0);
+    }
+  }
+
+  toggleSurfaceDeployment() {
+    const { state } = this;
+    if (state.paused || state.titleOpen) return;
+    if (state.mode === 'surface') {
+      const bodyName = state.surface ? state.surface.body.name : 'PLANET';
+      state.mode = 'space';
+      state.audio.playScanPing();
+      state.notify(`ASCENDED TO ORBIT ABOVE ${bodyName}`);
+      return;
+    }
+    const target = findLandableBodyInRange(state.ship, state.sector.bodies);
+    if (!target) {
+      state.notify('FLY WITHIN ORBITAL DROP RANGE OF A LANDABLE WORLD TO DEPLOY ROVER [L]');
+      return;
+    }
+    let exp = state.surfaceCache.get(target.id);
+    if (!exp) {
+      exp = createSurfaceExpedition(target, state.seed);
+      state.surfaceCache.set(target.id, exp);
+    }
+    state.surface = exp;
+    state.mode = 'surface';
+    state.ship.vx *= 0.2;
+    state.ship.vy *= 0.2;
+    state.audio.playDiscoveryChord();
+    state.notify(`PEREGRINE-7 DEPLOYED ON ${target.name} — DRIVE [WASD] · DRILL [E]`);
   }
 
   bindEvents() {
@@ -89,16 +139,26 @@ class SpaceExpeditionGame {
 
       if (key === ' ' && !this.state.paused) {
         e.preventDefault();
-        emitScanPulse(this.state);
-      } else if (key === 'm' && !this.state.pendingDiscovery && !this.state.titleOpen) {
+        if (this.state.mode === 'surface') {
+          emitRoverRadar(this.state.surface, this.state.audio);
+        } else {
+          emitScanPulse(this.state);
+        }
+      } else if (key === 'l' && !this.state.paused && !this.state.titleOpen) {
+        this.toggleSurfaceDeployment();
+      } else if (key === 'm' && !this.state.pendingDiscovery && !this.state.titleOpen && this.state.mode === 'space') {
         this.state.audio.playUiClick();
         this.state.hud.setStarChartOpen(this.state, !this.state.starChartOpen);
-      } else if (key === 'x' && !this.state.titleOpen) {
+      } else if (key === 'x' && !this.state.titleOpen && this.state.mode === 'space') {
         this.state.ship.sasEnabled = !this.state.ship.sasEnabled;
         this.state.audio.playUiClick();
         this.state.notify(this.state.ship.sasEnabled ? 'INERTIAL SAS ENGAGED' : 'FREE DRIFT MODE ACTIVE');
       } else if (key === 'e' && !this.state.paused) {
-        attemptDepotDock(this.state);
+        if (this.state.mode === 'surface') {
+          attemptRoverSample(this.state);
+        } else {
+          attemptDepotDock(this.state);
+        }
       } else if (key === 'v') {
         this.state.audio.toggleMute();
       }
@@ -112,9 +172,8 @@ class SpaceExpeditionGame {
       if (key === 'd' || key === 'arrowright') this.controls.right = false;
     });
 
-    // Click world canvas to lock waypoint onto nearest clicked body
     this.canvas.addEventListener('click', (e) => {
-      if (this.state.paused) return;
+      if (this.state.paused || this.state.mode !== 'space') return;
       const worldX = e.clientX - this.width * 0.5 + this.state.camera.x;
       const worldY = e.clientY - this.height * 0.5 + this.state.camera.y;
       let picked = null;
@@ -134,19 +193,18 @@ class SpaceExpeditionGame {
       }
     });
 
-    // Click star chart canvas to inspect bodies & fuel burn
     const mapCanvas = document.getElementById('starmap-canvas');
     mapCanvas.addEventListener('click', (e) => {
       const rect = mapCanvas.getBoundingClientRect();
       const mx = ((e.clientX - rect.left) / rect.width) * mapCanvas.width;
       const my = ((e.clientY - rect.top) / rect.height) * mapCanvas.height;
-      const cx = mapCanvas.width * 0.48;
-      const cy = mapCanvas.height * 0.52;
+      const cx = mapCanvas.width * 0.47;
+      const cy = mapCanvas.height * 0.53;
       const scale = 0.145;
       for (const body of this.state.sector.bodies) {
         const bx = cx + body.x * scale;
         const by = cy + body.y * scale;
-        if (Math.hypot(bx - mx, by - my) < 22) {
+        if (Math.hypot(bx - mx, by - my) < 24) {
           this.state.mapSelectedBodyId = body.id;
           this.state.audio.playUiClick();
           this.state.hud.renderRouteStarChart(this.state);
@@ -157,10 +215,13 @@ class SpaceExpeditionGame {
 
     document.getElementById('btn-launch').addEventListener('click', () => this.launchExpedition());
     document.getElementById('btn-scan').addEventListener('click', () => {
-      if (!this.state.paused) emitScanPulse(this.state);
+      if (this.state.paused) return;
+      if (this.state.mode === 'surface') emitRoverRadar(this.state.surface, this.state.audio);
+      else emitScanPulse(this.state);
     });
+    document.getElementById('btn-land').addEventListener('click', () => this.toggleSurfaceDeployment());
     document.getElementById('btn-map').addEventListener('click', () => {
-      if (!this.state.pendingDiscovery && !this.state.titleOpen) {
+      if (!this.state.pendingDiscovery && !this.state.titleOpen && this.state.mode === 'space') {
         this.state.audio.playUiClick();
         this.state.hud.setStarChartOpen(this.state, !this.state.starChartOpen);
       }
@@ -186,12 +247,12 @@ class SpaceExpeditionGame {
   launchExpedition() {
     this.state.audio.playScanPing();
     this.state.hud.setTitleOpen(this.state, false);
-    this.state.notify('RV-7 ASTRAEA LAUNCHED — SCAN CALDERA IV OR RELAY VESPERS [SPACE]');
+    this.state.notify('RV-7 ASTRAEA LAUNCHED — SCAN [SPACE] OR LAND ROVER [L] ON CALDERA IV');
   }
 
   seedTrailArc(ship, points) {
     ship.trail = points;
-    spawnThrustParticles(ship, 12);
+    spawnThrustParticles(ship, 16);
   }
 
   applyShotPreset(preset) {
@@ -211,137 +272,127 @@ class SpaceExpeditionGame {
     };
 
     if (preset === 'cover') {
-      // Mid-expedition vista: RV-7 thrusting cleanly past Caldera IV toward ringed giant Thalassa Prime
+      // Hero vista: RV-7 banking cleanly between volcanic Caldera IV, Waypoint Archive, and ringed Thalassa Prime + Moon Nireus
       markLogged('caldera', 0);
       markLogged('vespers', 0);
       state.cycle = 4;
       ship.fuel = 68;
       ship.hull = 94;
-      ship.x = 855;
-      ship.y = -40;
-      ship.vx = 132;
-      ship.vy = -52;
-      ship.angle = -0.36;
+      ship.x = 835;
+      ship.y = -48;
+      ship.vx = 138;
+      ship.vy = -56;
+      ship.angle = -0.38;
       ship.thrusting = true;
+      ship.turningLeft = true;
       state.waypointBodyId = 'thalassa';
-      state.camera.x = 965;
-      state.camera.y = -45;
+      state.camera.x = 915;
+      state.camera.y = -12;
       const trail = [];
-      for (let i = 0; i < 42; i++) {
-        const t = i / 41;
+      for (let i = 0; i < 46; i++) {
+        const t = i / 45;
         trail.push({
-          x: 690 + t * 165,
-          y: 120 - t * 160 + Math.sin(t * Math.PI) * 34,
-          thrust: i > 20,
-        });
-      }
-      this.seedTrailArc(ship, trail);
-      scanner.waves.push({
-        x: ship.x,
-        y: ship.y,
-        radius: 175,
-        maxRadius: 430,
-        hitBodyIds: new Set(),
-        alpha: 0.62,
-      });
-      this.time = 4.2;
-    } else if (preset === 'scan') {
-      // Dramatic active spectral scan sweeping across Thalassa Prime & icy Moon Nireus
-      markLogged('caldera', 0);
-      markLogged('vespers', 0);
-      markLogged('thalassa', 0);
-      state.cycle = 6;
-      ship.fuel = 54;
-      ship.hull = 91;
-      ship.x = 1245;
-      ship.y = -255;
-      ship.vx = 96;
-      ship.vy = -78;
-      ship.angle = -0.62;
-      ship.thrusting = true;
-      state.waypointBodyId = 'nireus';
-      state.camera.x = 1235;
-      state.camera.y = -245;
-      const trail = [];
-      for (let i = 0; i < 44; i++) {
-        const t = i / 43;
-        trail.push({
-          x: 1020 + t * 225,
-          y: -90 - t * 165 - Math.sin(t * Math.PI) * 28,
+          x: 650 + t * 185,
+          y: 122 - t * 170 + Math.sin(t * Math.PI) * 38,
           thrust: i > 18,
         });
       }
       this.seedTrailArc(ship, trail);
+      this.time = 4.2;
+    } else if (preset === 'scan') {
+      // Action shot: gravity slingshot around Thalassa Prime + crisp multi-harmonic scan locking onto Moon Nireus + spectrogram!
+      markLogged('caldera', 0);
+      markLogged('vespers', 0);
+      markLogged('thalassa', 0);
+      state.cycle = 6;
+      ship.fuel = 58;
+      ship.hull = 91;
+      ship.x = 1212;
+      ship.y = -232;
+      ship.vx = 104;
+      ship.vy = -82;
+      ship.angle = -0.58;
+      ship.thrusting = true;
+      ship.turningRight = true;
+      state.waypointBodyId = 'nireus';
+      state.camera.x = 1205;
+      state.camera.y = -232;
+      const trail = [];
+      for (let i = 0; i < 46; i++) {
+        const t = i / 45;
+        trail.push({
+          x: 975 + t * 237,
+          y: -78 - t * 154 - Math.sin(t * Math.PI) * 32,
+          thrust: i > 16,
+        });
+      }
+      this.seedTrailArc(ship, trail);
       scanner.waves.push({
         x: ship.x,
         y: ship.y,
-        radius: 195,
+        radius: 185,
         maxRadius: 520,
         hitBodyIds: new Set(),
-        alpha: 0.78,
+        alpha: 0.84,
       });
       scanner.lockEchoes.push({
         x: 1365,
         y: -315,
-        radius: 58,
+        radius: 56,
         label: 'MOON NIREUS · ANOMALY LOCK',
         isAnomaly: true,
         life: 1.9,
         maxLife: 2.2,
       });
-      state.hud.showToast('GRAVITY SLINGSHOT OFF THALASSA PRIME! (+Δv · +6% FUEL)');
+      state.hud.showToast('GRAVITY SLINGSHOT OFF THALASSA PRIME! (+Δv · +6% FUEL RECOVERED)');
       this.time = 7.4;
-    } else if (preset === 'discovery') {
-      // Branching Discovery Field Report modal over the live Cryo-Spire VII & Outer Rift vista
+    } else if (preset === 'surface') {
+      // Playable Planetary Surface Rover Expedition on Cryo-Spire VII with PEREGRINE-7, headlights, tire tracks, drill & side discovery card!
       markLogged('caldera', 0);
       markLogged('vespers', 0);
       markLogged('thalassa', 0);
       markLogged('nireus', 0);
       state.cycle = 7;
-      ship.fuel = 46;
+      ship.fuel = 52;
       ship.hull = 88;
-      ship.x = 1545;
-      ship.y = 485;
-      ship.vx = 92;
-      ship.vy = 52;
-      ship.angle = 0.45;
-      ship.thrusting = true;
-      state.camera.x = 1665;
-      state.camera.y = 665;
-      const trail = [];
-      for (let i = 0; i < 36; i++) {
-        const t = i / 35;
-        trail.push({
-          x: 1380 + t * 165,
-          y: 410 + t * 75 - Math.sin(t * Math.PI) * 18,
-          thrust: i > 14,
-        });
-      }
-      this.seedTrailArc(ship, trail);
-      scanner.lockEchoes.push({
-        x: 1690,
-        y: 590,
-        radius: 80,
-        label: 'CRYO-SPIRE VII · DISCOVERY LOCKED',
-        isAnomaly: true,
-        life: 2.0,
-        maxLife: 2.2,
-      });
       const cryoBody = sector.bodies.find((b) => b.id === 'cryospire');
       if (cryoBody) cryoBody.discovered = true;
+      const exp = createSurfaceExpedition(cryoBody, state.seed);
+      exp.rover.x = 815;
+      exp.rover.y = 435;
+      exp.rover.angle = -0.22;
+      exp.rover.battery = 78;
+      exp.rover.drilling = true;
+      exp.rover.drillTarget = exp.sites[2];
+      exp.sites[0].sampled = true;
+      exp.sites[1].sampled = true;
+      exp.samplesCollected = 2;
+      // Seed realistic curving rover wheel tracks from the upper-left landed RV-7 pod past the cryo-geyser
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40;
+        const px = 315 + t * 500;
+        const py = 285 + t * 150 + Math.sin(t * Math.PI) * 68;
+        const ang = Math.atan2(150 + Math.cos(t * Math.PI) * 68 * Math.PI, 500);
+        exp.rover.tracks.push({ x: px, y: py, angle: ang });
+      }
+      exp.radarWaves.push({ x: exp.rover.x, y: exp.rover.y, radius: 145, maxRadius: 340, alpha: 0.72 });
+      exp.camera.x = 685;
+      exp.camera.y = 410;
+      state.surface = exp;
+      state.mode = 'surface';
       const cryoDisc = findDiscoveryForBody('cryospire');
       state.pendingDiscovery = cryoDisc;
       state.hud.openDiscoveryModal(state, cryoDisc);
-      this.time = 11.1;
+      this.time = 11.4;
     } else if (preset === 'starmap') {
-      // Full Pelagus Rift Route Planner & Star Chart showing Outer Rift unlocked and fuel burn vector
+      // Holographic Astrolabe Star Chart with mini 3D-textured planets & curved transfer spline to Aether Gate
       markLogged('caldera', 0);
       markLogged('vespers', 0);
       markLogged('thalassa', 0);
       markLogged('nireus', 0);
       markLogged('cryospire', 0);
       state.cycle = 8;
-      ship.fuel = 62;
+      ship.fuel = 64;
       ship.hull = 88;
       ship.x = 1180;
       ship.y = -210;
@@ -359,15 +410,22 @@ class SpaceExpeditionGame {
     const grav = computeGravityField(state.ship.x, state.ship.y, state.sector.bodies);
     if (!state.paused) {
       this.time += dt;
-      integrateShipMotion(state, this.controls, dt);
-      updateScanWaves(state, dt);
-      // Smooth camera lead slightly ahead of ship velocity
-      const targetCamX = state.ship.x + state.ship.vx * 0.42 + 80;
-      const targetCamY = state.ship.y + state.ship.vy * 0.42;
-      state.camera.x += (targetCamX - state.camera.x) * Math.min(1, dt * 4.5);
-      state.camera.y += (targetCamY - state.camera.y) * Math.min(1, dt * 4.5);
+      if (state.mode === 'surface') {
+        updateSurfaceExpedition(state, this.controls, dt);
+      } else {
+        integrateShipMotion(state, this.controls, dt);
+        updateScanWaves(state, dt);
+        const targetCamX = state.ship.x + state.ship.vx * 0.42 + 80;
+        const targetCamY = state.ship.y + state.ship.vy * 0.42;
+        state.camera.x += (targetCamX - state.camera.x) * Math.min(1, dt * 4.5);
+        state.camera.y += (targetCamY - state.camera.y) * Math.min(1, dt * 4.5);
+      }
     }
-    renderSpaceScene(this.ctx, state, this.width, this.height, this.time);
+    if (state.mode === 'surface') {
+      renderSurfaceScene(this.ctx, state, this.width, this.height, this.time);
+    } else {
+      renderSpaceScene(this.ctx, state, this.width, this.height, this.time);
+    }
     state.hud.renderDiegeticHud(state, grav);
   }
 
